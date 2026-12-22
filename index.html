@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>Watch kitchen</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#0b0f14;color:#e8edf3;font:16px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+.app{display:flex;flex-direction:column;height:100%;padding:max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 4px 10px}
+h1{font-size:18px;margin:0}
+#live{display:none;align-items:center;gap:8px;background:#16a34a;color:#fff;font-weight:700;font-size:13px;padding:6px 12px;border-radius:999px}
+#live i{width:9px;height:9px;border-radius:50%;background:#fff;animation:p 1.2s infinite}@keyframes p{50%{opacity:.25}}
+.stage{position:relative;flex:1;min-height:0;background:#000;border-radius:16px;overflow:hidden;display:grid;place-items:center}
+video{width:100%;height:100%;object-fit:contain;background:#000}
+#msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;color:#cbd5e1}
+#msg b{font-size:18px;color:#fff}
+.bar{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:12px}
+button{height:52px;border:0;border-radius:14px;font:700 16px system-ui,sans-serif;cursor:pointer}
+#flip{background:#1f2937;color:#fff}#stop{background:#dc2626;color:#fff}#again{background:#16a34a;color:#fff;padding:0 26px}
+#t{font-variant-numeric:tabular-nums;color:#94a3b8;font-size:13px}
+</style></head><body><div class="app">
+<header><h1>C21 · B8 Kitchen</h1><span id="live"><i></i>LIVE <span id="t"></span></span></header>
+<div class="stage"><video id="v" autoplay playsinline muted></video><div id="msg"><b>Connecting to the kitchen tablet…</b><span>The tablet shows a green "Camera on" light while you watch.</span></div></div>
+<div class="bar"><button id="flip">Flip camera</button><button id="stop">Stop watching</button></div>
+</div>
+<script>
+(function(){
+var BASE=decodeURIComponent(location.hash.slice(1)).replace(/\/+$/,'');
+var OK=/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.firebasedatabase\.app\/[A-Za-z0-9_-]+$/.test(BASE),CB=BASE+'/cam';
+var ICE=[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']},{urls:['turn:openrelay.metered.ca:80','turn:openrelay.metered.ca:443?transport=tcp'],username:'openrelayproject',credential:'openrelayproject'}];
+var v=document.getElementById('v'),msg=document.getElementById('msg'),live=document.getElementById('live'),tEl=document.getElementById('t');
+var pc=null,id=null,pingT=null,pollT=null,clockT=null,t0=0,facing='user',on=false;
+var SV={'.sv':'timestamp'};
+function j(p,m,b,k){return fetch(CB+p+'.json',{method:m||'GET',keepalive:!!k,body:b===undefined?undefined:JSON.stringify(b)}).then(function(r){if(!r.ok)throw r.status;return r.json()})}
+async function api(o){
+ if(o.op==='start'){var nid='w'+Date.now();await Promise.all([j('/offer','DELETE'),j('/answer','DELETE'),j('/state','DELETE')]);await j('/ping','PUT',SV);await j('/req','PUT',{id:nid,facing:o.facing,ts:SV});
+  fetch(BASE+'/office/log.json',{method:'POST',body:JSON.stringify({agent:'Kitchen Agent',about:'Camera',ok:true,text:'Mohamed started watching the kitchen camera',ts:SV})}).catch(function(){});return {id:nid}}
+ if(o.op==='ping')return j('/ping','PUT',SV);
+ if(o.op==='poll')return j('');
+ if(o.op==='answer')return j('/answer','PUT',{id:o.id,sdp:o.sdp});
+ if(o.op==='stop')return j('','DELETE',undefined,true);
+}
+function say(b,s,btn){msg.style.display='flex';msg.innerHTML='<b>'+b+'</b>'+(s?'<span>'+s+'</span>':'')+(btn?'<button id="again">Watch again</button>':'');var a=document.getElementById('again');if(a)a.onclick=function(){start()}}
+function iceDone(c){return new Promise(function(res){if(c.iceGatheringState==='complete')return res();var t=setTimeout(res,4000);c.addEventListener('icegatheringstatechange',function(){if(c.iceGatheringState==='complete'){clearTimeout(t);res()}})})}
+function cleanup(){clearInterval(pingT);clearInterval(pollT);clearInterval(clockT);if(pc){try{pc.close()}catch(e){}pc=null}v.srcObject=null;live.style.display='none';on=false}
+function stop(send){cleanup();if(send!==false&&id){api({op:'stop'}).catch(function(){})}id=null;say('Camera off','The tablet camera is switched off.',true)}
+async function start(){
+ cleanup();say('Connecting to the kitchen tablet…','The tablet shows a green "Camera on" light while you watch.');
+ var r=await api({op:'start',facing:facing}).catch(function(){return null});
+ if(!r||!r.id){say('Could not reach the tablet service','Check your internet and try again.',true);return}
+ id=r.id;on=true;var tries=0;
+ pingT=setInterval(function(){api({op:'ping'}).catch(function(){})},5000);
+ pollT=setInterval(async function(){
+  tries++;if(tries>30){stop();say('The tablet did not answer','It may be off, asleep or without Wi-Fi.',true);return}
+  var s=await api({op:'poll',id:id}).catch(function(){return null});if(!s)return;
+  if(s.state&&s.state.id===id&&s.state.err){stop();say('The tablet could not open its camera',s.state.err,true);return}
+  if(s.offer&&s.offer.id===id&&!pc){clearInterval(pollT);connect(s.offer.sdp)}
+ },1000);
+}
+async function connect(sdp){
+ pc=new RTCPeerConnection({iceServers:ICE});
+ pc.ontrack=function(e){v.srcObject=e.streams[0];msg.style.display='none';live.style.display='inline-flex';t0=Date.now();clearInterval(clockT);clockT=setInterval(function(){var s=Math.floor((Date.now()-t0)/1000);tEl.textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')},1000)};
+ pc.onconnectionstatechange=function(){if(!pc)return;if(pc.connectionState==='failed'){stop();say('Connection lost','The video could not get through. Try again.',true)}else if(pc.connectionState==='disconnected'&&on){say('Reconnecting…','')}};
+ await pc.setRemoteDescription({type:'offer',sdp:sdp});
+ await pc.setLocalDescription(await pc.createAnswer());
+ await iceDone(pc);
+ await api({op:'answer',id:id,sdp:pc.localDescription.sdp});
+}
+document.getElementById('stop').onclick=function(){stop()};
+document.getElementById('flip').onclick=function(){facing=facing==='user'?'environment':'user';start()};
+addEventListener('pagehide',function(){if(id)stop()});
+document.addEventListener('visibilitychange',function(){if(document.hidden&&id)stop()});
+if(!OK){say('Open this page from the Watch kitchen button','The link is missing its kitchen key.');return}
+start();
+})();
+</script></body></html>
